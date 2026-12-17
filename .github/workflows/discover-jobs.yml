@@ -1,0 +1,35 @@
+name: Daily Startup Job Discovery
+
+on:
+  schedule:
+    # Runs every 4 hours during waking IST hours (09:00, 13:00, 17:00, 21:00 IST)
+    - cron: '30 3,7,11,15 * * *'
+  workflow_dispatch:
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      SENDER_NAME: ${{ secrets.SENDER_NAME }}
+      PORTFOLIO_URL: ${{ secrets.PORTFOLIO_URL }}
+      RESUME_URL: ${{ secrets.RESUME_URL }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Discover matching remote/India startup roles
+        run: npm run worker:discover
