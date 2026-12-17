@@ -53,6 +53,7 @@ export function LoginForm() {
           <input
             id="admin-password"
             type={showPassword ? 'text' : 'password'}
+            autoComplete="current-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="Enter admin password"

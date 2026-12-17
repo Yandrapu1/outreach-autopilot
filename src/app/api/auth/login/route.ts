@@ -30,22 +30,38 @@ async function ensureRateLimitTable() {
 export async function POST(req: Request) {
   const clientKey = getClientKey(req);
 
-  try {
-    const pool = getPool();
-    await ensureRateLimitTable();
-
-    const rateRes = await pool.query<{ attempts: number; reset_at: string }>(
-      'SELECT attempts, reset_at FROM login_attempts WHERE ip = $1',
-      [clientKey]
+  if (!process.env.ADMIN_PASSWORD) {
+    console.error('Login error: ADMIN_PASSWORD is not configured.');
+    return NextResponse.json(
+      { error: 'Server misconfiguration: ADMIN_PASSWORD is not set.' },
+      { status: 500 }
     );
-    const existing = rateRes.rows[0];
-    const now = Date.now();
+  }
 
-    if (
-      existing &&
-      now < new Date(existing.reset_at).getTime() &&
-      existing.attempts >= MAX_ATTEMPTS
-    ) {
+  try {
+    let rateLimited = false;
+    try {
+      const pool = getPool();
+      await ensureRateLimitTable();
+
+      const rateRes = await pool.query<{ attempts: number; reset_at: string }>(
+        'SELECT attempts, reset_at FROM login_attempts WHERE ip = $1',
+        [clientKey]
+      );
+      const existing = rateRes.rows[0];
+      if (
+        existing &&
+        Date.now() < new Date(existing.reset_at).getTime() &&
+        existing.attempts >= MAX_ATTEMPTS
+      ) {
+        rateLimited = true;
+      }
+    } catch (dbErr) {
+      // Do not block login with 500 if rate-limit DB table is momentarily unreachable
+      console.error('Login rate-limit check warning:', dbErr);
+    }
+
+    if (rateLimited) {
       return NextResponse.json(
         { error: 'Too many failed attempts. Try again in 15 minutes.' },
         { status: 429 }
@@ -54,25 +70,35 @@ export async function POST(req: Request) {
 
     const body = (await req.json()) as { password?: string };
     if (!body.password || !verifyPasswordInput(body.password)) {
-      const nextReset = new Date(now + WINDOW_MS).toISOString();
-      await pool.query(
-        `INSERT INTO login_attempts (ip, attempts, reset_at)
-         VALUES ($1, 1, $2)
-         ON CONFLICT (ip) DO UPDATE SET
-           attempts = CASE
-             WHEN login_attempts.reset_at <= NOW() THEN 1
-             ELSE login_attempts.attempts + 1
-           END,
-           reset_at = CASE
-             WHEN login_attempts.reset_at <= NOW() THEN EXCLUDED.reset_at
-             ELSE login_attempts.reset_at
-           END`,
-        [clientKey, nextReset]
-      );
+      try {
+        const pool = getPool();
+        const nextReset = new Date(Date.now() + WINDOW_MS).toISOString();
+        await pool.query(
+          `INSERT INTO login_attempts (ip, attempts, reset_at)
+           VALUES ($1, 1, $2)
+           ON CONFLICT (ip) DO UPDATE SET
+             attempts = CASE
+               WHEN login_attempts.reset_at <= NOW() THEN 1
+               ELSE login_attempts.attempts + 1
+             END,
+             reset_at = CASE
+               WHEN login_attempts.reset_at <= NOW() THEN EXCLUDED.reset_at
+               ELSE login_attempts.reset_at
+             END`,
+          [clientKey, nextReset]
+        );
+      } catch (dbErr) {
+        console.error('Login rate-limit write warning:', dbErr);
+      }
       return NextResponse.json({ error: 'Invalid password' }, { status: 401 });
     }
 
-    await pool.query('DELETE FROM login_attempts WHERE ip = $1', [clientKey]);
+    try {
+      const pool = getPool();
+      await pool.query('DELETE FROM login_attempts WHERE ip = $1', [clientKey]);
+    } catch {
+      // Non-fatal
+    }
 
     const token = createSessionToken();
     const res = NextResponse.json({ ok: true });
